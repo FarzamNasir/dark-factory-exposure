@@ -81,5 +81,7 @@ button:disabled { opacity: .6; cursor: progress; }
   .row > span[data-label]::before { content: attr(data-label) ": "; color: var(--muted);
     font-size: .8rem; }
 }
+@media (max-width: 640px) { .row > span.badge::before { content: none; } .row > span.badge { justify-self: start; } }
 @media (prefers-reduced-motion: no-preference) { button { transition: filter .15s; }
   button:hover:not(:disabled) { filter: brightness(.95); } }
+.scope { font-size: .8rem; font-weight: 400; color: var(--muted); }
