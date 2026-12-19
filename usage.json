@@ -1,0 +1,15 @@
+{
+  "workspace": "C:\\hackathon",
+  "sessions": 3,
+  "models": {
+    "claude-sonnet-5-5": {
+      "input": 980,
+      "cache_write": 2095583,
+      "cache_read": 83214310,
+      "output": 423660,
+      "first": "2026-12-18T18:57:02.700Z",
+      "last": "2026-12-19T18:02:51.440Z",
+      "sessions": 3
+    }
+  }
+}
