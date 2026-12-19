@@ -96,14 +96,16 @@ class Market:
         self.list_bundles(deployment_id)
 
     def list_bundles(self, deployment_id, every=False):
-        """(Re)list the bundles still possible for a deployment (none once the time budget is
-        spent: a late plan is worth less than a good one)."""
+        """(Re)list the bundles still possible for a deployment. The time budget only limits
+        the search for good bundles; the exhaustive search that rule 4 needs (`every`) is never
+        cut short."""
         for shared in self.listed.pop(deployment_id, ()):
             self.offers[shared].drop(deployment_id)
         site = self.sites[deployment_id]
         deployment, gap = self.context[deployment_id]
         keys = set()
-        for bundle in (site.bundles(every) if time.monotonic() < self.deadline else ()):
+        for bundle in (site.bundles(every) if every or time.monotonic() < self.deadline
+                       else ()):
             shared = frozenset(m for m in bundle if m[0][0] != "plain")
             value = worth(self.core, site, bundle, deployment, self.day, gap,
                           self.losses[deployment_id])

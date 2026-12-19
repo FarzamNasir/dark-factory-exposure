@@ -6,7 +6,7 @@ all of them are carried out together, and that closes at least one open exposure
 """
 from rules import in_range
 
-NODE_LIMIT = 4000        # search steps allowed for one deployment on one day
+NODE_LIMIT = 4000        # search steps allowed for one deployment on one day (not exhaustive)
 FANOUT = 3               # versions tried per repair when the search is not exhaustive
 SAME_EFFECT = 3          # versions with the same effect on advisories tried as a start
 
@@ -77,9 +77,9 @@ class Site:
 
     def bundles(self, every=False):
         """The bundles that can be added to what is planned already, as frozensets of
-        (package, version). With `every` the search is exhaustive (up to `NODE_LIMIT` steps);
+        (package, version). With `every` the search is exhaustive;
         otherwise it starts from the few best versions of each exposed package."""
-        found, seen, budget = set(), set(), [NODE_LIMIT]
+        found, seen, budget = set(), set(), [float("inf") if every else NODE_LIMIT]
 
         def search(extra):
             state = frozenset(extra.items())
