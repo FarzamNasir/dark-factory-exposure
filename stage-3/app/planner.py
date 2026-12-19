@@ -7,9 +7,12 @@ versions share their slots, so bundles are grouped by those shared moves and bou
 group by group, best loss avoided per slot first. Slots stay unspent only when no bundle
 that fits is left (rule 4); a bundle that costs nothing extra is always added.
 """
+import time
+
 from bundles import Site
 from planner_v1 import exploit_factor, waiting_loss  # noqa: F401  (re-exported for callers)
 
+TIME_BUDGET = 0.45     # seconds of searching after which no further bundles are looked for
 LOOKAHEAD = 21        # days searched for a deployment's next free window
 
 
@@ -83,6 +86,7 @@ class Market:
         self.core, self.day = core, day
         self.sites, self.context, self.offers, self.listed = {}, {}, {}, {}
         self.losses = {}
+        self.deadline = time.monotonic() + TIME_BUDGET     # a plan must answer within a second
 
     def add_site(self, site, deployment, gap):
         deployment_id = site.deployment_id
@@ -92,13 +96,14 @@ class Market:
         self.list_bundles(deployment_id)
 
     def list_bundles(self, deployment_id, every=False):
-        """(Re)list the bundles still possible for a deployment."""
+        """(Re)list the bundles still possible for a deployment (none once the time budget is
+        spent: a late plan is worth less than a good one)."""
         for shared in self.listed.pop(deployment_id, ()):
             self.offers[shared].drop(deployment_id)
         site = self.sites[deployment_id]
         deployment, gap = self.context[deployment_id]
         keys = set()
-        for bundle in site.bundles(every):
+        for bundle in (site.bundles(every) if time.monotonic() < self.deadline else ()):
             shared = frozenset(m for m in bundle if m[0][0] != "plain")
             value = worth(self.core, site, bundle, deployment, self.day, gap,
                           self.losses[deployment_id])
