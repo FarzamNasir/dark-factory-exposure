@@ -1,9 +1,9 @@
-# Exposure stage 3 — run
+# Exposure stage 4 — run
 
 Build and start (from this folder):
 
-    docker build -t exposure-stage-3 .
-    docker run --rm -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure-stage-3
+    docker build -t exposure-stage-4 .
+    docker run --rm -p 8080:8080 -e PORT=8080 -v exposure-data:/data exposure-stage-4
 
 The service listens on `0.0.0.0:$PORT`; `GET /health` answers 200 when ready. State is a
 write-ahead log in `/data` (override with `DATA_DIR`), fsynced before every response, so it

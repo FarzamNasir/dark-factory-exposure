@@ -14,6 +14,9 @@ from planner_v1 import exploit_factor, waiting_loss  # noqa: F401  (re-exported 
 
 TIME_BUDGET = 0.45     # seconds of searching after which no further bundles are looked for
 LOOKAHEAD = 21        # days searched for a deployment's next free window
+RECENT = 3            # days back in which a plan that was not carried out marks its team
+STALLED_WORTH = 0.2   # share of its worth an upgrade keeps when its team seems to be stalled
+MIN_EVIDENCE = 2      # planned upgrades of a team, none carried out, that mark it as stalled
 
 
 def next_gap(core, deployment, day):
@@ -24,6 +27,24 @@ def next_gap(core, deployment, day):
                                                                   later):
             return gap
     return LOOKAHEAD
+
+
+def stalled_teams(core, day):
+    """Teams that carried out none of at least MIN_EVIDENCE upgrades of their latest plan of
+    the last RECENT days. A team may fail to carry out upgrades for some days at a time (stage
+    4, "Upgrades that fail"), so its slots are better spent on other teams for now. The
+    deployment shows no change when an upgrade fails, so an upgrade is carried out when the
+    deployment runs the version, or a newer one."""
+    recent = [d for d in core.plans if day - RECENT <= d < day]
+    if not recent:
+        return set()
+    done, planned = {}, {}
+    for deployment_id, package, version in core.plans[max(recent)]:
+        team = core.deployments[deployment_id]["team_id"]
+        running = core.deployments[deployment_id]["packages"].get(package)
+        planned[team] = planned.get(team, 0) + 1
+        done[team] = done.get(team, 0) + (running is not None and running[1] >= version)
+    return {team for team, count in planned.items() if count >= MIN_EVIDENCE and not done[team]}
 
 
 def worth(core, site, bundle, deployment, day, gap, losses):
@@ -87,6 +108,7 @@ class Market:
         self.core, self.day = core, day
         self.sites, self.context, self.offers, self.listed = {}, {}, {}, {}
         self.losses = {}
+        self.stalled = stalled_teams(core, day)
         self.deadline = time.monotonic() + TIME_BUDGET     # a plan must answer within a second
 
     def add_site(self, site, deployment, gap):
@@ -110,6 +132,8 @@ class Market:
             shared = frozenset(m for m in bundle if m[0][0] != "plain")
             value = worth(self.core, site, bundle, deployment, self.day, gap,
                           self.losses[deployment_id])
+            if value > 0 and deployment["team_id"] in self.stalled:
+                value *= STALLED_WORTH
             offer = self.offers.setdefault(shared, Offer(shared))
             offer.add((-value, deployment_id, tuple(sorted(bundle)), bundle,
                        len(bundle) - len(shared)))

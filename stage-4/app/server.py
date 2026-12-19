@@ -1,4 +1,5 @@
 """HTTP front: parses requests, hands them to the Service, writes JSON responses."""
+import gc
 import json
 import os
 import socket
@@ -85,6 +86,9 @@ class Server(ThreadingHTTPServer):
 
 def main():
     Handler.service = Service(os.environ.get("DATA_DIR", "/data"))
+    gc.collect()
+    gc.freeze()                         # the state is long-lived: keep collections off the
+    gc.set_threshold(100_000, 50, 100)  # path of a request (a full one can take 100 ms)
     port = int(os.environ.get("PORT", "8080"))
     print(f"listening on {port}", file=sys.stderr, flush=True)
     Server(("0.0.0.0", port), Handler).serve_forever()

@@ -10,7 +10,7 @@ import os
 import threading
 
 import validate
-from core import FLOOR_PATH, FRONTIER_PATH, Core
+from core import FLOOR_PATH, FRONTIER_PATH, STRICT_PATH, Core
 
 FORMAT = "exposure-stage-4/log-1"
 # What earlier stages export, and which answer shape each gave (see Core.legacy).
@@ -35,7 +35,12 @@ def replay(entries, legacy=0):
     them, scans and `known` before the export's last day are refused (`Core.frontier`), and
     when that stage kept no past the past before it cannot be read either (`Core.floor`)."""
     core, kept = Core(), []
-    for entry in entries:
+
+    def mark(path, body):
+        core.handle("POST", path, None, None, body)
+        kept.append({"path": path, "token": None, "key": None, "body": body, "status": 204})
+
+    for index, entry in enumerate(entries):
         forced = (entry["status"], entry["answer"]) if "answer" in entry else None
         status, answer, loggable = core.handle("POST", entry["path"], entry.get("token"),
                                                entry.get("key"), entry["body"], forced=forced)
@@ -44,13 +49,13 @@ def replay(entries, legacy=0):
         core.legacy = legacy
         kept.append(entry if entry["path"] == "/_test/reset" or "answer" in entry
                     else {**entry, "answer": answer} if legacy else entry)
+        if legacy and index == 0:
+            mark(STRICT_PATH, None)             # earlier stages took no late scan
     core.legacy = 0
     if legacy:
-        markers = [FRONTIER_PATH, *([FLOOR_PATH] if legacy in FLOORED else [])]
-        for path in markers:
-            core.handle("POST", path, None, None, core.day)
-        kept[1:1] = [{"path": path, "token": None, "key": None, "body": core.day, "status": 204}
-                     for path in markers]
+        mark(FRONTIER_PATH, core.day)
+        if legacy in FLOORED:
+            mark(FLOOR_PATH, core.day)
     return core, kept
 
 

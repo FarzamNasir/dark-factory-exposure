@@ -57,22 +57,40 @@ def walk(deployment_id, advisory_id, package, changes, coverage):
     i = j = 0
     while i < len(changes) or j < len(coverage):
         if j == len(coverage) or (i < len(changes) and changes[i][:2] < coverage[j][:2]):
-            day, _, state = changes[i]
+            day, seq, state = changes[i]
             i += 1
         else:
-            day, _, ranges = coverage[j]
+            day, seq, ranges = coverage[j]
             j += 1
         if state is not None and ranges is not None \
                 and any(in_range(state[1], r) for r in ranges):
             if opened is None:
                 opened = {"deployment_id": deployment_id, "advisory_id": advisory_id,
                           "package": package, "opened_day": day, "closed_day": None,
-                          "updates": []}
+                          "opened": (day, seq), "closed": None, "updates": []}
                 records.append(opened)
             shown = (state[0], state[2])
-            if not opened["updates"] or opened["updates"][-1][1:] != shown:
-                opened["updates"].append((day, *shown))
+            if not opened["updates"] or opened["updates"][-1][1:3] != shown:
+                opened["updates"].append((day, *shown, (day, seq)))
         elif opened is not None:
-            opened["closed_day"] = day
+            opened["closed_day"], opened["closed"] = day, (day, seq)
             opened = None
     return records
+
+
+def cut_records(records, last):
+    """The records of a pair as they stood after the moment `last` = (day, seq), when every
+    moment of the pair that is left out comes after it. Records that did not change are shared."""
+    kept = []
+    for record in records:
+        if record["opened"] > last:
+            break
+        closed = record["closed"]
+        if (closed is None or closed <= last) and record["updates"][-1][3] <= last:
+            kept.append(record)
+            continue
+        still_open = closed is not None and closed > last
+        kept.append({**record, "closed": None if still_open else closed,
+                     "closed_day": None if still_open else record["closed_day"],
+                     "updates": [u for u in record["updates"] if u[3] <= last]})
+    return kept

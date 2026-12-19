@@ -21,6 +21,7 @@ KEY_LIMIT = 200
 LATE_SCAN = 14                  # days a scan may be dated below the highest accepted day
 FLOOR_PATH = "/_test/floor"     # log entry: reads of the past start at this day
 FRONTIER_PATH = "/_test/frontier"   # log entry: an imported document ends at this day
+STRICT_PATH = "/_test/strict"       # log entry: until the frontier, scans may not be late
 STAGE_4_FIELDS = ("amended_day", "withdrawn_day", "accepted_until")
 EVERYTHING = float("inf")       # a cut that leaves out no request
 
@@ -114,8 +115,10 @@ class Core:  # pylint: disable=too-many-instance-attributes
         self.shadow = None                 # (cut, history) of the last read of what was known
         self.floor = 0                     # reads of the past before this day are unavailable
         self.frontier = 0                  # scans and `known` before this day are refused
+        self.strict = False                # replaying an earlier stage's log: no late scans
         self.sorted_keys = None
         self.planned = set()
+        self.plans = {}                    # day -> [(deployment, package key, version key)] planned
         self.day = 0
         self.answer_hint = None            # the answer a replayed request gave
         self.idem = {}                     # caller -> key -> (path, body json, status, body)
@@ -149,10 +152,13 @@ class Core:  # pylint: disable=too-many-instance-attributes
                     raise Refusal(422, "validation_failed", "floor must be a day")
                 self.floor = body
                 return 204, None, True
+            if method == "POST" and path == STRICT_PATH:
+                self.strict = True
+                return 204, None, True
             if method == "POST" and path == FRONTIER_PATH:
                 if not validate.is_int(body) or body < 0:
                     raise Refusal(422, "validation_failed", "frontier must be a day")
-                self.frontier = body
+                self.frontier, self.strict = body, False
                 return 204, None, True
             return self.route(method, path, token, key, body, query or {}, forced)
         except Refusal as refusal:
@@ -214,7 +220,8 @@ class Core:  # pylint: disable=too-many-instance-attributes
                 raise Refusal(409, "idempotency_key_reuse", "key used for another request")
             return status, answer, False
         try:
-            lowest = max(self.day - LATE_SCAN, self.frontier) if name == "scan" else self.day
+            late_scan = name == "scan" and not self.strict
+            lowest = max(self.day - LATE_SCAN, self.frontier) if late_scan else self.day
             if parsed["day"] < lowest:
                 raise Refusal(409, "stale_time", "day is lower than the lowest accepted day")
             self.answer_hint = forced
@@ -391,10 +398,16 @@ class Core:  # pylint: disable=too-many-instance-attributes
             raise Refusal(409, "already_planned", "a plan exists for this day")
         self.planned.add(body["day"])
         if self.answer_hint is not None:          # a replayed plan keeps the answer it gave
-            return self.answer_hint
-        build = planner_v1.build_plan if self.legacy == 2 else planner.build_plan
-        upgrades = build(self, body["day"], body["slots"])
-        return 201, {"plan": {"day": body["day"], "slots": body["slots"], "upgrades": upgrades}}
+            answer = self.answer_hint[1]
+        else:
+            build = planner_v1.build_plan if self.legacy == 2 else planner.build_plan
+            answer = {"plan": {"day": body["day"], "slots": body["slots"],
+                               "upgrades": build(self, body["day"], body["slots"])}}
+        self.plans[body["day"]] = [
+            (u["deployment_id"], (u.get("ecosystem", "plain"), u["package"]),
+             ecosystems.parse(u.get("ecosystem", "plain"), u["version"]))
+            for u in answer["plan"]["upgrades"]]
+        return 201, answer
 
     # ---- exposures -----------------------------------------------------------------------
 
@@ -452,34 +465,41 @@ class Core:  # pylint: disable=too-many-instance-attributes
 
     def history_before(self, cut):
         """The exposure records as the service knew them, having accepted only the requests
-        with a sequence number below `cut`."""
+        with a sequence number below `cut`.
+
+        A deployment whose scans left out all come after everything that was accepted needs no
+        new work: its records are today's, cut short at the last moment that was accepted. A
+        deployment with a scan left out that lies before that moment (a scan that arrived late)
+        is worked out again from the scans that were accepted."""
         if cut == EVERYTHING:
             return self.history
-        if self.shadow is None or self.shadow[0] != cut:
-            coverage = {a: [m for m in r["coverage"] if m[1] < cut]
-                        for a, r in self.advisories.items()}
-            found = {}
-            for deployment_id, scans in self.scans.items():
-                for package, changes in self.timeline_before(deployment_id, scans, cut).items():
-                    for advisory_id in self.by_package.get(package, ()):
-                        if coverage[advisory_id]:
-                            records = history.walk(deployment_id, advisory_id, package, changes,
-                                                   coverage[advisory_id])
-                            if records:
-                                found[(deployment_id, advisory_id)] = records
-            self.shadow = (cut, found)
-        return self.shadow[1]
-
-    def timeline_before(self, deployment_id, scans, cut):
-        """The deployment's timeline made of the scans with a sequence number below `cut`."""
-        kept = [s for s in scans if s[1] < cut]
-        if len(kept) == len(scans):
-            return self.timeline[deployment_id]
-        if not kept:
-            return {}
-        if all(s[1] < cut for s in scans[:len(kept)]):          # nothing before the last kept
-            return history.truncated(self.timeline[deployment_id], kept[-1][:2])
-        return history.build_timeline(kept)[0]
+        if self.shadow is not None and self.shadow[0] == cut:
+            return self.shadow[1]
+        coverage = {a: [m for m in r["coverage"] if m[1] < cut]
+                    for a, r in self.advisories.items()}
+        kept, left_out = {}, {}
+        for deployment_id, scans in self.scans.items():
+            kept[deployment_id] = [s for s in scans if s[1] < cut]
+            left_out[deployment_id] = next((s[:2] for s in scans if s[1] >= cut), None)
+        last = max([s[-1][:2] for s in kept.values() if s]
+                   + [m[-1][:2] for m in coverage.values() if m], default=(-1, -1))
+        late = {d for d, first in left_out.items() if first is not None and first < last}
+        found = {}
+        for (deployment_id, advisory_id), records in self.history.items():
+            if deployment_id not in late:
+                records = history.cut_records(records, last)
+                if records:
+                    found[(deployment_id, advisory_id)] = records
+        for deployment_id in late:
+            timeline = history.build_timeline(kept[deployment_id])[0]
+            for package, changes in timeline.items():
+                for advisory_id in self.by_package.get(package, ()):
+                    records = history.walk(deployment_id, advisory_id, package, changes,
+                                           coverage[advisory_id])
+                    if records:
+                        found[(deployment_id, advisory_id)] = records
+        self.shadow = (cut, found)
+        return found
 
     def visible_at(self, as_of, cut):
         """([(deployment, advisory)] sorted, {pair: record}) open at the end of day `as_of`."""
@@ -519,7 +539,8 @@ class Core:  # pylint: disable=too-many-instance-attributes
         below `cut`)."""
         day = self.day if as_of is None else as_of
         updates = record["updates"]
-        _, version, via = updates[-1] if as_of is None else [u for u in updates if u[0] <= as_of][-1]
+        _, version, via, _ = updates[-1] if as_of is None \
+            else [u for u in updates if u[0] <= as_of][-1]
         ecosystem, package = record["package"]
         advisory = self.advisories[record["advisory_id"]]
         exploited_day = advisory["exploited_day"] if advisory["exploited_seq"] is None \
